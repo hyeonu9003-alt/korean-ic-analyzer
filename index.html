@@ -29,6 +29,7 @@ th,td{border:1px solid var(--bd);padding:6px 8px;text-align:left}th{background:v
 <div class="row">
   <input type="text" id="w" placeholder="예: 해돋이, 꽃꽂이, 가정불화, 대중화" disabled>
   <label>후보 수 <input type="number" id="k" value="3" min="1" max="10" style="width:60px;padding:8px"></label>
+  <label>분절 민감도 <select id="s" style="padding:8px"><option value="0">엄격</option><option value="1" selected>보통</option><option value="2">느슨</option></select></label>
   <button id="go" disabled>분석</button>
 </div>
 <div class="row" id="exs"></div>
@@ -38,6 +39,7 @@ th,td{border:1px solid var(--bd);padding:6px 8px;text-align:left}th{background:v
 <script>
 const HANGUL=/^[가-힣]+$/;
 let LEX=new Set(),HANJA=new Set(),NOUNS=new Set();
+let SENS=1,REJ=[];  // SENS 0=엄격 1=보통 2=느슨
 
 async function loadSet(name){
   let res=await fetch("data/"+name);
@@ -54,7 +56,7 @@ async function loadSet(name){
 }
 
 const PREFIXES=["헛","맨","민","풋","날","들","암","수","덧","개"],SINO_PREFIXES=["신"];
-const DERIV=["쟁이","꾸러기","거리","장이","투성이","박이","뱅이","내기","배기","지기","살이","둥이","이","기","음","질","ㅁ","개","보","치","꾼"];
+const DERIV=["게","쟁이","꾸러기","거리","장이","투성이","박이","뱅이","내기","배기","지기","살이","둥이","이","기","음","질","ㅁ","개","보","치","꾼"];
 const SINO=[..."화성적력권제료법술관실장소터감학용형식류품계층단급위도률율비량수"];
 const ALL=[...new Set([...DERIV,...SINO])].sort((a,b)=>b.length-a.length);
 const strip=t=>t.replace(/^-+|-+$/g,"");
@@ -98,11 +100,14 @@ function score(c){
 }
 
 function analyze(w){
-  let out=[];
+  let out=[];REJ=[];
   for(const aff of ALL){
     if(!w.endsWith(aff)||w.length<=aff.length) continue;
-    const root=w.slice(0,-aff.length); if(root.length<2) continue;
-    let rt; if(isNoun(root)) rt="체언"; else if(isPred(root)) rt="용언 어간"; else continue;
+    const root=w.slice(0,-aff.length);
+    let rt;
+    if(root.length>=2&&isNoun(root)) rt="체언";
+    else if((root.length>=2||SENS>=1)&&isPred(root)) rt="용언 어간";
+    else { if(root.length>=2&&REJ.length<6) REJ.push(`-${aff} 일치, 그러나 어근 '${root}'이(가) 사전에 없음`); continue; }
     const sino=SINO.includes(aff);
     out.push(cand(sino?"한자어 접미 파생":"접미 파생",
       [w,[leaf(root,status(root,rt==="용언 어간")),leaf("-"+aff,status("-"+aff))]],[root,"-"+aff],sino?7.5:8.0,`어근(${rt})`));
@@ -123,9 +128,13 @@ function analyze(w){
     const b2=w.slice(-2),front=w.slice(0,-2);
     if(is2(b2)&&front.length>=2&&isNoun(front)) out.push(cand("한자어 뒤2음절 결합",[w,[leaf(front,status(front)),leaf(b2,status(b2))]],[front,b2],7.0));
   }
-  if(w.length>=4) for(let i=2;i<w.length-1;i++){
+  const minPart=SENS===0?2:1, minWord=SENS===0?4:(SENS===1?3:2);
+  if(w.length>=minWord) for(let i=minPart;i<=w.length-minPart;i++){
     const l=w.slice(0,i),r=w.slice(i);
-    if(isNoun(l)&&isNoun(r)) out.push(cand("복합명사",[w,[leaf(l,status(l)),leaf(r,status(r))]],[l,r],6.5));
+    if(isNoun(l)&&isNoun(r)){
+      const short=l.length<2||r.length<2;
+      out.push(cand(short?"복합명사(1음절 요소)":"복합명사",[w,[leaf(l,status(l)),leaf(r,status(r))]],[l,r],short?5.0:6.5));
+    }
   }
   for(const aff of DERIV){
     if(!w.endsWith(aff)||w.length<=aff.length) continue;
@@ -150,10 +159,13 @@ function run(word,topK){
   const w=(word||"").trim();
   if(!w) return ["단어를 입력해주세요.",[]];
   if(!HANGUL.test(w)) return [`'${w}'은(는) 유효한 한글 단어가 아닙니다.`,[]];
+  if(typeof document!=="undefined"&&document.getElementById("s")) SENS=+document.getElementById("s").value;
   const cands=analyze(w);
   const L=["=".repeat(56),` [직접구성성분 분석] ${w}   (사전: ${status(w)})`,"=".repeat(56)];
   if(!cands.length){
     L.push("","분절 후보 없음 → 단일어(비분절)로 판단","",...render([`${w} (${status(w)} | 단일어)`,[]]));
+    if(REJ.length) L.push("","[분절하지 않은 이유]",...REJ.map(r=>" · "+r));
+    L.push("",` (민감도: ${["엄격","보통","느슨"][SENS]} — 더 많이 분절하려면 '느슨'으로 바꿔 보세요)`);
     return [L.join("\n"),[{유형:"단일어(비분절)",구성:`[${w}]`,"요소 사전":status(w),점수:9.0}]];
   }
   const top=cands.slice(0,topK);
