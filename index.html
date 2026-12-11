@@ -40,7 +40,8 @@ const HANGUL=/^[가-힣]+$/;
 let LEX=new Set(),HANJA=new Set(),NOUNS=new Set();
 
 async function loadSet(name){
-  const res=await fetch("data/"+name);
+  let res=await fetch("data/"+name);
+  if(!res.ok) res=await fetch(name);   // data 폴더에 없으면 같은 위치에서 찾기
   if(!res.ok) throw new Error(name+" 로드 실패 ("+res.status+")");
   const stream=res.body.pipeThrough(new DecompressionStream("gzip"));
   const text=await new Response(stream).text();
