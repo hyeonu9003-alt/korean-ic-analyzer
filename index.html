@@ -69,10 +69,80 @@ function status(tok,asStem=false){
   if(HANJA.has(c)) return "등재(한자어)";
   if(LEX.has(c)||LEX.has("-"+c)) return "등재";
   if(asStem&&LEX.has(c+"다")) return "등재(원형)";
+  if(asStem){
+    const irr=restoreIrregularStems(c);
+    if(irr.length) return `등재(불규칙원형:${irr.map(s=>s+"다").join("/")})`;
+  }
   return "미등재";
 }
 const isNoun=t=>!!t&&HANGUL.test(t)&&(NOUNS.has(t)||LEX.has(t));
-const isPred=s=>!!s&&HANGUL.test(s)&&LEX.has(s+"다");
+
+// 복합명사 진입을 막기 위한 용언 형태 판별 (순수 동사 파생 접미사 '-거리다/-대다' 결합형은 전용 파생 규칙에서 처리)
+function looksLikeVerbForm(word, stemPart=""){
+  if(!word||!HANGUL.test(word)) return false;
+  if(word.endsWith("다")&&word.length>=2&&!isNoun(word)) return true;
+  if(word.length>=2&&LEX.has(word+"다")) return true;
+  if(stemPart&&stemPart.length>=1&&(LEX.has(stemPart+"다")||LEX.has(stemPart+"거리다")||LEX.has(stemPart+"대다"))&&!isNoun(word)) return true;
+  if(/(?:었어|았어|였어|어서|아서|여서|어라|아라|여라|었다|았다|였다|는|ㄴ|ㄹ)$/.test(word)&&!inDic(word)){
+    const baseStem=word.replace(/(?:었어|았어|였어|어서|아서|여서|어라|아라|여라|었다|았다|였다|는|ㄴ|ㄹ)$/,"");
+    if(baseStem.length>=1&&(LEX.has(baseStem+"다")||restoreIrregularStems(baseStem).length>0)) return true;
+  }
+  return false;
+}
+
+// 일반론적 불규칙 용언 어간 복원:
+// 특정 어휘를 하드코딩하지 않고 음운 규칙(종성·모음 교체/탈락)에 따라 일반 후보를 생성한 뒤
+// 1) 이미 원형(LEX.has(s+"다"))이나 독립 명사(inDic(s))로 사전에 있는 경우는 과잉 복원을 막고
+// 2) 사전(LEX.has(후보+"다"))에 실제 기본형이 등재된 후보만 채택
+function restoreIrregularStems(s){
+  if(!s||!HANGUL.test(s)||s.length<1) return [];
+  if(s.length>=2&&(LEX.has(s+"다")||inDic(s))) return [];
+  const cands=new Set();
+  const last=s[s.length-1],code=last.charCodeAt(0)-0xAC00;
+  if(code>=0&&code<=11171){
+    const jong=code%28;
+    const cho=Math.floor(code/588);
+    const jung=Math.floor((code%588)/28);
+    // 일반 ㄷ 불규칙: 받침 ㄹ(종성 8) -> ㄷ(종성 7)
+    if(jong===8) cands.add(s.slice(0,-1)+String.fromCharCode(0xAC00+code-1));
+    // 일반 ㅅ 불규칙: 종성 없음(0) -> ㅅ(종성 19)
+    if(jong===0) cands.add(s.slice(0,-1)+String.fromCharCode(0xAC00+code+19));
+    // 일반 '르' 불규칙: 끝 음절이 받침을 지닌 형태일 때 동일 초·중성에 'ㅡ' 어간(종성 0) + '르' 결합 후보
+    if(jong!==0&&s.length>=1){
+      cands.add(s.slice(0,-1)+String.fromCharCode(0xAC00+cho*588+jung*28)+"르");
+    }
+  }
+  // 일반 ㅂ 불규칙 1: 끝 음절이 '우'/'오' -> 앞 음절에 받침 ㅂ(종성 17)
+  if((last==="우"||last==="오")&&s.length>=2){
+    const prev=s[s.length-2],pCode=prev.charCodeAt(0)-0xAC00;
+    if(pCode>=0&&pCode<=11171&&pCode%28===0){
+      cands.add(s.slice(0,-2)+String.fromCharCode(0xAC00+pCode+17));
+    }
+  }
+  // 일반 ㅂ 불규칙 2: 끝 음절 받침이 없고(jong===0) 앞 음절 모음이 'ㅜ'(중성 13) 또는 'ㅗ'(중성 8)일 때
+  // 앞 음절에 받침 ㅂ(종성 17)을 복원한 어간(예: '부러' -> '부럽') 후보 생성
+  if(code>=0&&code<=11171&&(code%28)===0&&s.length>=2){
+    const prev=s[s.length-2],pCode=prev.charCodeAt(0)-0xAC00;
+    if(pCode>=0&&pCode<=11171){
+      const pJong=pCode%28;
+      const pJung=Math.floor((pCode%588)/28);
+      if(pJong===0&&(pJung===13||pJung===8)){
+        cands.add(s.slice(0,-2)+String.fromCharCode(0xAC00+pCode+17));
+      }
+    }
+  }
+  return [...cands].filter(c=>LEX.has(c+"다"));
+}
+
+function resolvePred(s){
+  if(!s||!HANGUL.test(s)) return null;
+  if(LEX.has(s+"다")) return {stem:s,irregular:false,restored:[]};
+  const restored=restoreIrregularStems(s);
+  if(restored.length) return {stem:s,irregular:true,restored};
+  return null;
+}
+
+const isPred=s=>!!resolvePred(s);
 function likelyPred(stem,comp){
   const pd=LEX.has(stem+"다");
   if(inDic(stem)&&!pd) return false;
@@ -110,16 +180,30 @@ function score(c){
 function analyze(w){
   let out=[];REJ=[];
 
+  // 동사 파생 접미사(-거리다, -대다): 예) '걸리적거리다' -> [걸리적] + [-거리다]
+  const VERB_DERIV=["거리다","대다"];
+  for(const vaff of VERB_DERIV){
+    if(w.endsWith(vaff)&&w.length>vaff.length+1){
+      const baseRoot=w.slice(0,-vaff.length);
+      const rStatus=inDic(baseRoot)?"등재":(NOUNS.has(baseRoot)?"명사후보":"어근/부사성 요소");
+      out.push(cand("동사 파생(접미사)",
+        [w,[leaf(baseRoot,rStatus),leaf("-"+vaff,inDic("-"+vaff)?"등재":"동사파생접미사")]],
+        [baseRoot,"-"+vaff],8.6,`어근 '${baseRoot}' + 동사 파생 접미사 '-${vaff}'`));
+    }
+  }
+
   for(const aff of ALL){
     if(!w.endsWith(aff)||w.length<=aff.length) continue;
     const root=w.slice(0,-aff.length);
-    let rt;
+    let rt="",predInfo=null;
     if(root.length>=2&&isNoun(root)) rt="체언";
-    else if((root.length>=2||SENS>=1)&&isPred(root)) rt="용언 어간";
-    else { if(root.length>=2&&REJ.length<6) REJ.push(`-${aff} 일치, 그러나 어근 '${root}'이(가) 사전에 없음`); continue; }
+    else if((root.length>=2||SENS>=1)&&(predInfo=resolvePred(root))) rt=predInfo.irregular?"용언 어간(불규칙)":"용언 어간";
+    else { if(root.length>=1&&REJ.length<6) REJ.push(`-${aff} 일치, 그러나 어근 '${root}'이(가) 사전에 없음`); continue; }
     const sino=SINO.includes(aff);
+    const note=predInfo&&predInfo.irregular?`어근(${rt}: ${predInfo.restored.map(s=>s+"다").join("/")})`:`어근(${rt})`;
+    const base=(sino?7.5:8.0)-(predInfo&&predInfo.irregular?0.2:0);
     out.push(cand(sino?"한자어 접미 파생":"접미 파생",
-      [w,[leaf(root,status(root,rt==="용언 어간")),leaf("-"+aff,status("-"+aff))]],[root,"-"+aff],sino?7.5:8.0,`어근(${rt})`));
+      [w,[leaf(root,status(root,rt.startsWith("용언 어간"))),leaf("-"+aff,status("-"+aff))]],[root,"-"+aff],base,note));
   }
   for(const pre of [...PREFIXES,...SINO_PREFIXES]){
     if(w.startsWith(pre)&&w.length-pre.length>=2){
@@ -138,17 +222,22 @@ function analyze(w){
     if(is2(b2)&&front.length>=2&&isNoun(front)) out.push(cand("한자어 뒤2음절 결합",[w,[leaf(front,status(front)),leaf(b2,status(b2))]],[front,b2],7.0));
   }
   const minPart=SENS===0?2:1, minWord=SENS===0?4:(SENS===1?3:2);
-  if(w.length>=(SENS>=1?2:minWord)) for(let i=minPart;i<=w.length-minPart;i++){
+  const wordIsVerb=looksLikeVerbForm(w);
+  if(!wordIsVerb && w.length>=(SENS>=1?2:minWord)) for(let i=minPart;i<=w.length-minPart;i++){
     const l=w.slice(0,i),r=w.slice(i);
-    if(!isNoun(r)) continue;
+    if(!isNoun(r)||looksLikeVerbForm(r,r)) continue;
+    // 왼쪽 조각이 용언 어간/활용형으로 보이는 경우 복합명사 분절 억제
+    if(looksLikeVerbForm(l,l)) continue;
     const lAsIs=isNoun(l);
     if(lAsIs&&w.length>=minWord){
       const short=l.length<2||r.length<2;
+      // 이미 사전에 등재된 비한자어(외래어 등)는 1음절+나머지 복합명사로 쪼개지 않음
+      if(short && inDic(w) && !HANJA.has(w) && SENS<2) continue;
       out.push(cand(short?"복합명사(1음절 요소)":"복합명사",[w,[leaf(l,status(l)),leaf(r,status(r))]],[l,r],short?5.0:6.5));
     }
     // 사이시옷 처리: 앞 요소 끝의 ㅅ을 떼어 내도 명사 어근이면 그 어근으로 분석
     const lr=removeSai(l);
-    if(lr&&lr.length>=minPart&&isNoun(lr)&&(w.length>=minWord||!lAsIs)){
+    if(lr&&lr.length>=minPart&&isNoun(lr)&&!looksLikeVerbForm(lr,lr)&&(w.length>=minWord||!lAsIs)){
       const short=lr.length<2||r.length<2;
       const leftNode=[`${l} (사이시옷 결합형)`,[leaf(lr,status(lr)),["ㅅ (사이시옷)",[]]]];
       // 사이시옷을 붙인 형태 자체가 명사로도 등재돼 있으면(옷장 등) 원래 분석을 우선
@@ -168,6 +257,10 @@ function analyze(w){
         break;
       }
     }
+  }
+  // 이미 사전에 등재된 단어는 단일어(비분절) 후보도 함께 경쟁시킴
+  if(inDic(w)){
+    out.push(cand("단일어(사전 등재어)",[`${w} (${status(w)} | 단일어)`,[]],[w],6.5));
   }
   out.forEach(c=>c.score=score(c));
   out.sort((a,b)=>b.score-a.score);
