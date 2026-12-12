@@ -28,8 +28,9 @@ th,td{border:1px solid var(--bd);padding:6px 8px;text-align:left}th{background:v
 <div id="status">사전을 불러오는 중…</div>
 <div class="row">
   <input type="text" id="w" placeholder="예: 해돋이, 꽃꽂이, 가정불화, 대중화" disabled>
-  <label>후보 수 <input type="number" id="k" value="3" min="1" max="10" style="width:60px;padding:8px"></label>
+  <label>후보 수 <input type="number" id="k" value="2" min="1" max="2" style="width:60px;padding:8px"></label>
   <label>분절 민감도 <select id="s" style="padding:8px"><option value="0">엄격</option><option value="1" selected>보통</option><option value="2">느슨</option></select></label>
+  <label><input type="checkbox" id="h" checked> 한자어/고유어 해석 구분(한자어 사전 등재어)</label>
   <button id="go" disabled>분석</button>
 </div>
 <div class="row" id="exs"></div>
@@ -39,7 +40,7 @@ th,td{border:1px solid var(--bd);padding:6px 8px;text-align:left}th{background:v
 <script>
 const HANGUL=/^[가-힣]+$/;
 let LEX=new Set(),HANJA=new Set(),NOUNS=new Set();
-let SENS=1,REJ=[];  // SENS 0=엄격 1=보통 2=느슨
+let SENS=1,REJ=[],NOHANJA=true;  // SENS 0=엄격 1=보통 2=느슨
 
 async function loadSet(name){
   let res=await fetch("data/"+name);
@@ -88,19 +89,27 @@ function render(node,prefix="",last=true,root=true){
   kids.forEach((k,i)=>lines.push(...render(k,cp,i===kids.length-1,false)));
   return lines;
 }
-const cand=(kind,node,parts,base,note="")=>({kind,node,parts,base,note});
+const cand=(kind,node,parts,base,note="",sp=null)=>({kind,node,parts,base,note,sp});
+// 사이시옷: 마지막 음절의 받침 ㅅ(종성 인덱스 19)을 제거한 형태를 돌려줌 (없으면 null)
+function removeSai(t){
+  if(!t) return null;
+  const ch=t[t.length-1],code=ch.charCodeAt(0)-0xAC00;
+  if(code<0||code>11171||code%28!==19) return null;
+  return t.slice(0,-1)+String.fromCharCode(0xAC00+code-19);
+}
 function score(c){
   let s=c.base;
-  for(const p of c.parts.slice(0,2)){
+  for(const p of (c.sp||c.parts).slice(0,2)){
     const st=status(p,true);
     if(st.startsWith("등재")) s+=3.5; else if(ALL.includes(strip(p))) s+=1.5;
   }
-  if(strip(c.parts[0]).length>=2) s+=.8;
+  if(strip((c.sp||c.parts)[0]).length>=2) s+=.8;
   return Math.round(s*100)/100;
 }
 
 function analyze(w){
   let out=[];REJ=[];
+
   for(const aff of ALL){
     if(!w.endsWith(aff)||w.length<=aff.length) continue;
     const root=w.slice(0,-aff.length);
@@ -129,11 +138,22 @@ function analyze(w){
     if(is2(b2)&&front.length>=2&&isNoun(front)) out.push(cand("한자어 뒤2음절 결합",[w,[leaf(front,status(front)),leaf(b2,status(b2))]],[front,b2],7.0));
   }
   const minPart=SENS===0?2:1, minWord=SENS===0?4:(SENS===1?3:2);
-  if(w.length>=minWord) for(let i=minPart;i<=w.length-minPart;i++){
+  if(w.length>=(SENS>=1?2:minWord)) for(let i=minPart;i<=w.length-minPart;i++){
     const l=w.slice(0,i),r=w.slice(i);
-    if(isNoun(l)&&isNoun(r)){
+    if(!isNoun(r)) continue;
+    const lAsIs=isNoun(l);
+    if(lAsIs&&w.length>=minWord){
       const short=l.length<2||r.length<2;
       out.push(cand(short?"복합명사(1음절 요소)":"복합명사",[w,[leaf(l,status(l)),leaf(r,status(r))]],[l,r],short?5.0:6.5));
+    }
+    // 사이시옷 처리: 앞 요소 끝의 ㅅ을 떼어 내도 명사 어근이면 그 어근으로 분석
+    const lr=removeSai(l);
+    if(lr&&lr.length>=minPart&&isNoun(lr)&&(w.length>=minWord||!lAsIs)){
+      const short=lr.length<2||r.length<2;
+      const leftNode=[`${l} (사이시옷 결합형)`,[leaf(lr,status(lr)),["ㅅ (사이시옷)",[]]]];
+      // 사이시옷을 붙인 형태 자체가 명사로도 등재돼 있으면(옷장 등) 원래 분석을 우선
+      const base=(short?5.0:6.5)-(lAsIs?1.5:0);
+      out.push(cand("복합명사(사이시옷)",[w,[leftNode,leaf(r,status(r))]],[`${lr}+ㅅ`,r],base,`${l} = ${lr} + ㅅ(사이시옷)`,[lr,r]));
     }
   }
   for(const aff of DERIV){
@@ -152,31 +172,54 @@ function analyze(w){
   out.forEach(c=>c.score=score(c));
   out.sort((a,b)=>b.score-a.score);
   const seen=new Set();
-  return out.filter(c=>{const k=(c.kind.startsWith("NV접사")?c.kind:"")+"|"+c.parts.join("+");if(seen.has(k))return false;seen.add(k);return true;});
+  const res=out.filter(c=>{const k=(c.kind.startsWith("NV접사")?c.kind:"")+"|"+c.parts.join("+");if(seen.has(k))return false;seen.add(k);return true;});
+  // 한자어 해석 / 고유어 해석 구분 (한자어 사전 등재어에 사용)
+  res.forEach(c=>{c.reading=(c.kind.startsWith("한자어")||c.kind==="복합명사")?"한자어":"고유어";});
+  return res;
 }
 
 function run(word,topK){
   const w=(word||"").trim();
   if(!w) return ["단어를 입력해주세요.",[]];
   if(!HANGUL.test(w)) return [`'${w}'은(는) 유효한 한글 단어가 아닙니다.`,[]];
-  if(typeof document!=="undefined"&&document.getElementById("s")) SENS=+document.getElementById("s").value;
+  if(typeof document!=="undefined"&&document.getElementById("s")){SENS=+document.getElementById("s").value;NOHANJA=document.getElementById("h").checked;}
   const cands=analyze(w);
+  const split=NOHANJA&&HANJA.has(w);
   const L=["=".repeat(56),` [직접구성성분 분석] ${w}   (사전: ${status(w)})`,"=".repeat(56)];
-  if(!cands.length){
+  let top;
+  if(split){
+    // 한자어 사전에 등재된 단어: 한자어 해석 1개 + 고유어 해석 1개를 나눠서 표시
+    L.push(" ※ 한자어 사전 등재어 → 한자어 해석과 고유어 해석을 구분해 표시합니다.");
+    const hz=cands.filter(c=>c.reading==="한자어");
+    // 한자어 해석과 같은 구성이면 고유어 해석으로 중복 표시하지 않음 (예: 대중+화)
+    const nat=cands.filter(c=>c.reading==="고유어"&&!(hz[0]&&c.parts.map(strip).join("+")===hz[0].parts.map(strip).join("+")));
+    const single=cand("한자어 단일어(비분절)",[`${w} (${status(w)} | 한자어 단일어)`,[]],[w],9.0);
+    single.score=9.0;single.reading="한자어";
+    top=[hz[0]||single];
+    if(nat.length){
+      top.push(nat[0]);
+      if(nat[0].kind.startsWith("NV접사")) nat.forEach(c=>{if(c!==nat[0]&&c.kind.startsWith("NV접사")) top.push(c);});
+    }
+  }else if(!cands.length){
     L.push("","분절 후보 없음 → 단일어(비분절)로 판단","",...render([`${w} (${status(w)} | 단일어)`,[]]));
     if(REJ.length) L.push("","[분절하지 않은 이유]",...REJ.map(r=>" · "+r));
     L.push("",` (민감도: ${["엄격","보통","느슨"][SENS]} — 더 많이 분절하려면 '느슨'으로 바꿔 보세요)`);
     return [L.join("\n"),[{유형:"단일어(비분절)",구성:`[${w}]`,"요소 사전":status(w),점수:9.0}]];
+  }else{
+    top=cands.slice(0,topK);
+    if(top[0].kind.startsWith("NV접사")) cands.forEach(c=>{if(c.kind.startsWith("NV접사")&&!top.includes(c)) top.push(c);});
   }
-  const top=cands.slice(0,topK);
-  if(top[0].kind.startsWith("NV접사")) cands.forEach(c=>{if(c.kind.startsWith("NV접사")&&!top.includes(c)) top.push(c);});
-  top.forEach((c,i)=>{L.push("",` [후보 ${i+1} | ${c.kind} | 적합도 ${c.score}]`);render(c.node).forEach(l=>L.push("  "+l));});
-  const rows=cands.map(c=>({유형:c.kind,구성:c.parts.map(p=>`[${p}]`).join(" + "),"요소 사전":c.parts.map(p=>`${p}:${status(p,true)}`).join(" | "),비고:c.note,점수:c.score}));
+  top.forEach((c,i)=>{
+    const tag=split?`${["①","②","③"][i]} ${c.reading} 해석`:`후보 ${i+1}`;
+    L.push("",` [${tag} | ${c.kind} | 적합도 ${c.score}]`);
+    render(c.node).forEach(l=>L.push("  "+l));
+  });
+  const rows=top.map(c=>({해석:split?c.reading:"",유형:c.kind,구성:c.parts.map(p=>`[${p}]`).join(" + "),"요소 사전":(c.sp||c.parts).map(p=>`${p}:${status(p,true)}`).join(" | "),비고:c.note,점수:c.score}));
   return [L.join("\n"),rows];
 }
 
 function show(){
-  const [txt,rows]=run(document.getElementById("w").value,+document.getElementById("k").value||3);
+  const [txt,rows]=run(document.getElementById("w").value,Math.min(2,Math.max(1,+document.getElementById("k").value||2)));
   document.getElementById("out").textContent=txt;
   const t=document.getElementById("tbl");t.textContent="";
   if(!rows.length) return;
