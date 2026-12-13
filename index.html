@@ -263,14 +263,10 @@ function verbDerivations(w){
 const DET=["새","옛","온","헌","별","모든","여러","어느","온갖"];   // 관형사 + 명사 합성
 function nounWordFormation(w){
   const out=[],n=w.length;
-  // (1) 반복 합성어(첩어): 구석구석·곰곰·울긋불긋 (의성·의태어 포함)
+  // (1) 반복 합성어(첩어): 2음절 단위 AB+AB 반복만 처리 (예: 구석구석 등)
+  // '울긋불긋'(대응 반복 AB+CB)과 '곰곰'(2음절 단일 반복)은 분절하지 않고 단일어/다른 조어 후보로 넘긴다.
   if(n>=4&&n%2===0&&w.slice(0,n/2)===w.slice(n/2)){const a=w.slice(0,n/2);
     out.push(cand("반복 합성어(AB+AB)",[w,[leaf(a,status(a)),leaf(a,"반복")]],[a,a],8.5,"같은 어근을 되풀이한 합성어"));
-  }else if(n===2&&w[0]===w[1]&&inDic(w)){
-    out.push(cand("반복 합성어(A+A)",[w,[leaf(w[0],"반복 요소"),leaf(w[1],"반복")]],[w[0],w[1]],11.5,"같은 음절을 되풀이한 합성어"));
-  }else if(n===4&&w[1]===w[3]&&w[0]!==w[2]&&inDic(w)){
-    const a=w.slice(0,2),b=w.slice(2);
-    out.push(cand("반복 합성어(대응 반복: AB+CB)",[w,[leaf(a,status(a)),leaf(b,status(b))]],[a,b],8.2,"끝 음절이 같고 앞 음절이 교체된 대응 반복 (울긋불긋·알록달록)"));
   }
   // (2) 관형사 + 명사 합성 (새해·옛날·헌책·온종일)
   for(const d of DET){
